@@ -1,6 +1,6 @@
-# ASUS C423N / C432N Chromebook — Debian 13 (XFCE) Adaptation
+# ASUS C423N Chromebook — Debian 13 (XFCE) Adaptation
 
-Hardware patches, audio/keyboard fixes, boot tuning, and UI setup for running native Debian 13 (`trixie`) + XFCE on an Apollo Lake Chromebook (`Google Rabbid` / `Coral` baseboard — ASUS C423N, repo originally named `C432N`).
+Hardware patches, audio/keyboard fixes, boot tuning, and UI setup for running native Debian 13 (`trixie`) + XFCE on an Apollo Lake Chromebook (`Google Rabbid` / `Coral` baseboard — ASUS C423N).
 
 > **Prerequisites:** You have already flashed [MrChromebox](https://mrchromebox.tech/) Full ROM (UEFI) and installed native Debian 13 (`amd64`) on the internal eMMC. This is not a Crouton/chroot guide.
 
