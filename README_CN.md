@@ -1,6 +1,6 @@
-# ASUS C423N / C432N Chromebook — Debian 13 (XFCE) 适配方案
+# ASUS C423N Chromebook — Debian 13 (XFCE) 适配方案
 
-针对 Apollo Lake 架构 Chromebook（DMI 为 `Google Rabbid` / `Coral` 主板，常见型号 ASUS C423N，建库时误写成了 `C432N`）的原生 Debian 13 (`trixie`) + XFCE 硬件补丁、开机提速与界面配置。
+针对 Apollo Lake 架构 Chromebook（DMI 为 `Google Rabbid` / `Coral` 主板，型号 ASUS C423N）的原生 Debian 13 (`trixie`) + XFCE 硬件补丁、开机提速与界面配置。
 
 > **前提**：已刷好 [MrChromebox](https://mrchromebox.tech/) Full ROM（UEFI 固件）并把原生 Debian 13 (`amd64`) 装入内置 eMMC（非 Crouton / chroot 方案）。
 
