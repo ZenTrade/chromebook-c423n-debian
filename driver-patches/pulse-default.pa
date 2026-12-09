@@ -1,0 +1,3 @@
+.include /etc/pulse/default.pa
+# 本机由 chromebook-audio-switch.sh 独占端口/流路由，禁用 PA 的端口自动抢占
+unload-module module-switch-on-port-available

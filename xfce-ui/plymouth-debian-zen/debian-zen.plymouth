@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Debian Zen Minimal
+Description=Clean Debian logo with subtle low-contrast ghost boot logs
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/debian-zen
+ScriptFile=/usr/share/plymouth/themes/debian-zen/debian-zen.script

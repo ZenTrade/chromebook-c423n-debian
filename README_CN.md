@@ -1,176 +1,117 @@
-# ASUS C432N Chromebook — Debian Linux 完整适配方案
+# ASUS C423N / C432N Chromebook — Debian 13 (XFCE) 适配方案
 
-让 ASUS C432N Chromebook (Intel N3350 / Apollo Lake) 在 Debian 13 (trixie) + XFCE 上完美运行的全套方案。
+针对 Apollo Lake 架构 Chromebook（DMI 为 `Google Rabbid` / `Coral` 主板，常见型号 ASUS C423N，建库时误写成了 `C432N`）的原生 Debian 13 (`trixie`) + XFCE 硬件补丁、开机提速与界面配置。
+
+> **前提**：已刷好 [MrChromebox](https://mrchromebox.tech/) Full ROM（UEFI 固件）并把原生 Debian 13 (`amd64`) 装入内置 eMMC（非 Crouton / chroot 方案）。
 
 [English](README.md)
 
-## 前提条件
+## 推荐用法：让 AI Agent 读仓库帮你自动配
 
-**本项目假设你已经完成以下操作：**
+不用自己一条条敲命令。克隆仓库后，把下面这段提示词交给你的 AI 编程/运维助手即可：
 
-1. **使用 [MrChromebox](https://mrchromebox.tech/) 刷写自定义固件** — 这会将 Chrome OS 固件替换为标准 UEFI BIOS，从而可以启动任意操作系统。在 Chrome OS 开发者模式下运行 MrChromebox 固件脚本后再安装 Debian。
-
-2. **安装 Debian 13 (trixie)** — 标准 amd64 安装。本项目不涉及 Chrome OS 转 Debian 的过程，只覆盖安装后的硬件适配。
-
-> ⚠️ **不要与 ChrUbuntu 或 chroot 方案混淆。** 这是在 MrChromebox UEFI 固件上的原生 Debian 安装。
-
-## 硬件信息
-
-| 项目 | 值 |
-|------|-----|
-| 机型 | ASUS C432N (Coral baseboard) |
-| CPU | Intel N3350 (Apollo Lake / BXT) |
-| 屏幕 | 14" 1366×768, 实际 DPI ≈ 112 |
-| 音频 DSP | Intel SST `[8086:5a98]` |
-| 耳机 Codec | DA7219 (SSP1) |
-| 扬声器 Amp | MAX98357A (SSP5) |
-| 数字麦克风 | DMIC (2ch) |
-| 触控板 | Elan Touchpad (多点触控) |
-| 蓝牙 | Intel 8087:0a2a (BT 4.2) |
-| 系统 | Debian 13 trixie, 内核 6.12+ |
-| 驱动栈 | SOF (`snd-sof-pci-intel-apl`) |
-
-## 目录结构
-
-### `driver-patches/` — 驱动补丁（必需）
-
-这些补丁解决 Chromebook 硬件在 Linux 下不工作的问题，是本项目的核心。
-
-| 文件 | 用途 |
-|------|------|
-| `AUDIO_DRIVER_FIX.md` | 声卡修复完整文档：根因分析、15 个踩坑记录、解决方案 |
-| `patch_da7219.py` | 修补内核 `sof_da7219.c`，添加 BXT (Apollo Lake) 支持。修复 MAX98357A 扬声器和 DMIC 不工作的问题。仅使用 Python3 标准库，可直接在 Chromebook 上运行 |
-| `parse_nhlt.py` | 解析 ACPI NHLT (Non-HDA Link Table) 音频拓扑表，用于诊断音频路由。仅使用 Python3 标准库 |
-| `chromebook-volumed.py` | 音量/亮度键守护进程。直接监听 Intel Virtual Buttons 内核输入设备，绕过 X11 |
-| `chromebook-volumed.service` | 音量键守护进程的 systemd 服务文件 |
-| `chromebook-osd.sh` | 音量/亮度 OSD 通知脚本。含感知音量曲线（显示 1-90% → 实际 1-10%），统一 5% 步进，纯文字无图标 |
-| `chromebook-volume-restore.desktop` | 音量记忆 autostart 文件。开机自动恢复上次关机时的音量和静音状态 |
-| `chromebook-gestured.py` | 触控板手势守护进程。直接监听触控板内核输入设备，三指滑动切换工作区/显示桌面 |
-| `chromebook-gestured.service` | 手势守护进程的 systemd 服务文件 |
-| `dunstrc` | dunst 通知守护进程配置。纯文字、无图标、25% 透明度、统一风格 |
-| `policies.json` | Firefox 系统策略。启用 VA-API 硬件视频解码、允许安装扩展 |
-
-**声卡修复根因**：内核模块 `snd_soc_sof_da7219` 的 `MODULE_DEVICE_TABLE` 缺少 `bxt_da7219_mx98357a` 条目。SOF 驱动根据 ACPI 匹配创建名为 `bxt_da7219_mx98357a` 的 platform device，但统一驱动 `sof_da7219.c` 只有 GLK/CML/JSL 条目，没有 BXT 条目。这是上游回归 bug。
-
-**感知音量曲线**：Chromebook 扬声器的有效感知范围是实际 1%-10%（10% 以上人耳无法分辨变化）。OSD 脚本将这个范围校准为显示 1%-90%：
-
-```
-显示 0%      → 实际  0%（静音）
-显示 1-90%   → 实际 1-10%（扬声器完整感知范围，线性映射）
-显示 91-100% → 实际 10-100%（耳机/外接余量）
+```text
+请先阅读本仓库的 README_CN.md 和 driver-patches/AUDIO_DRIVER_FIX.md，然后通过 SSH 连接我的 Chromebook，先核对主板 DMI、内核版本、声卡 PCM 结构、当前桌面用户 UID 和桌面环境。根据我机器的实际环境替换脚本里的 UID（默认 1000）或设备名，分步部署声卡补丁、耳机双通路与 PLL 修正、顶行功能键、开机加速、界面主题及可选的休眠/Firefox 内存优化，每步做完后在真机上验收确认。
 ```
 
-**触控板手势**：
+## 硬件基线
 
-| 手势 | 动作 |
-|------|------|
-| 三指左滑 | 切换到下一个工作区 |
-| 三指右滑 | 切换到上一个工作区 |
-| 三指上滑 | 显示桌面 |
-| 三指下滑 | 还原窗口 |
+| 项目 | 参数 |
+|---|---|
+| 主板 / CPU | `Google Rabbid`（`Coral`），Intel Celeron N3350（Apollo Lake / BXT） |
+| 内存 / 屏幕 | 4 GB 内存，32 GB eMMC，14 寸 1366×768 |
+| 音频 | Intel SOF `sof-bxtda7219max`：外放 MAX98357A (`hw:0,0`)、耳机 DA7219 (`hw:0,1`, I2C `0x1a`)、数字麦 (`hw:0,99`) |
+| 外设 | Elan 多点触控板，Intel `8087:0a2a` 蓝牙 4.2 |
+| 系统 / 内核 | Debian 13 `trixie`，锁定 `6.12.90+deb13-amd64` |
 
 ---
 
-### `power-management/` — 电源管理修复（MrChromebox 必需）
+## 各模块解决什么问题
 
-修复 Chromebook 在自定义固件下的合盖待机问题。**根因**：ChromeOS 设备的合盖传感器由嵌入式控制器（EC）管理。刷了 MrChromebox 固件后，ACPI 事件通路失效——传感器状态可通过 `/proc/acpi/button/lid/LID0/state` 读取，但合盖/开盖**不产生硬件中断事件**。systemd-logind、xfce4-power-manager、evtest 都无法感知合盖动作。
-
-| 文件 | 用途 |
-|------|------|
-| `lid-watch.sh` | 轮询脚本。每 2 秒读取 `/proc/acpi/button/lid/LID0/state`，检测到 `closed` 时执行 `systemctl suspend -i`。含防重复触发保护 |
-| `lid-watch.service` | systemd 用户服务，用户登录时自动启动轮询脚本 |
-| `10-suspend-cc.rules` | PolKit 规则，允许 `cc` 用户无密码执行 `systemctl suspend` |
-
-**部署步骤：**
-```bash
-sudo cp power-management/10-suspend-cc.rules /etc/polkit-1/rules.d/
-cp power-management/lid-watch.service ~/.config/systemd/user/
-cp power-management/lid-watch.sh ~/.local/bin/ && chmod +x ~/.local/bin/lid-watch.sh
-systemctl --user daemon-reload
-systemctl --user enable --now lid-watch.service
-```
+- **外放与数字麦（`driver-patches/patch_da7219.py`）**：上游内核漏了 `bxt_da7219_mx98357a` 匹配项且 ACPI 错报 SSP2（实际在 SSP1）。需打补丁编译**未压缩 `.ko`**（升内核需重编）。详见 [AUDIO_DRIVER_FIX.md](driver-patches/AUDIO_DRIVER_FIX.md)。
+- **3.5mm 耳机（`da7219-pll-fix.*`、`chromebook-audio-switch.*`、`pulse-default.pa`）**：解决开机退回 `auto_null`、双独立 PCM 路由与 UCM2 截断失效，以及最关键的 **DA7219 PLL 分频算错 6.25 倍**（19.2 MHz 拓扑时钟 vs 3.072 MHz BCLK 导致 `SRM_LOCK = 0` 静音）。详见 [AUDIO_DRIVER_FIX.md](driver-patches/AUDIO_DRIVER_FIX.md)。
+- **ChromeOS 顶行键与 OSD（`90-chromebook-toprow.hwdb`、`90-chromebook-keyboard.conf`、`window-overview.sh`、`chromebook-osd.sh`）**：内核 `atkbd` `hwdb` + `pc105` 彻底替代易失效的 `xmodmap` / `chromebook-volumed`。F1–F4 直通浏览器，F5 映射 `KEY_SCALE` (`XF86LaunchA`) 呼出 `rofi` 窗口概览，音量/亮度线性步进。
+- **防合盖插电自动开机误入待机（`power-management/`，零轮询）**：MrChromebox 固件下合盖插 USB-C 充电可能触发 EC 硬件自动开机，原本一开机又会被旧脚本塞进待机，导致每次充完电都要进系统手动关机。现在改用两层零轮询防护：`acpi.ec_no_wakeup=1` + `90-disable-ac-wakeup.rules` 屏蔽电池/EC/USB 的 S3 唤醒；`lid-watch.sh` 改为**开机一次性执行**（`Type=oneshot`，完事即退、0 后台占用）——仅当开机 120 秒内检测到合盖且无外接显示器时直接执行 `systemctl poweroff -i` 关机，日常不插电闲置 15 分钟休眠直接交给 `xfce4-power-manager`。
+- **触控板与关机清理（`chromebook-gestured.*`、`daily-optimizations/`）**：三指手势切工作区/显桌面，关机前自动清浏览器/微信/shader/APT 缓存（保留登录态）。
 
 ---
 
-### `xfce-ui/` — XFCE 界面优化（推荐）
+## 界面、字体与开机画面（`xfce-ui/`）
 
-改善 XFCE 桌面的视觉一致性和舒适度。
+- **桌面外观**：`WhiteSur-Dark-solid` GTK/窗口主题 + `Papirus-Dark` 图标 + `WhiteSur-cursors` 光标；界面字体 `Inter` + `更纱黑体 SC`（`Sarasa Gothic SC`），终端字体 `JetBrains Mono` / `Sarasa Fixed SC`，配合 [gtk.css](xfce-ui/gtk.css) 微调菜单行距与面板工作区对比度。
+- **开机画面（`xfce-ui/plymouth-debian-zen/`）**：纯暗色（`#0e1014`）极简 Plymouth 主题，居中显示 `debian 13` 标志，下方保留 6 行低对比度渐隐启动日志（遇到 `fail/error/timeout` 自动标红）。
 
-| 文件 | 用途 |
-|------|------|
-| `gtk.css` | GTK3 CSS 覆盖。菜单项间距从 26px 提高到 28px（接近 macOS），菜单容器边距增加，pager 工作区指示器在深色面板上可见 |
-
-**部署**：复制到 `~/.config/gtk-3.0/gtk.css`
-
-**其他 UI 优化**（通过 xfconf-query 命令设置，无独立文件）：
-
-```bash
-# 字体（Sarasa Gothic SC 在 fontconfig 中的主名称是中文"更纱黑体 SC"）
-apt install -y fonts-sarasa-gothic
-xfconf-query -c xsettings -p /Gtk/FontName -s "更纱黑体 SC 10"
-xfconf-query -c xsettings -p /Gtk/MonospaceFontName -s "Sarasa Fixed SC 10"
-xfconf-query -c xsettings -p /Xft/Hinting -s 1
-xfconf-query -c xsettings -p /Xft/HintStyle -s "hintslight"
-
-# 合盖待机
-# ⚠️ MrChromebox 固件下，logind 方案无效
-#    因为合盖传感器不产生硬件中断。请使用 power-management/ 中的轮询服务。
-mkdir -p /etc/systemd/logind.conf.d
-cat > /etc/systemd/logind.conf.d/lid-suspend.conf << 'EOF'
-[Login]
-HandleLidSwitch=suspend
-HandleLidSwitchDocked=suspend
-LidSwitchIgnoreInhibited=yes
-EOF
-
-# Chromebook 键盘映射（Search 键 → Super_L）
-cat > /etc/X11/xinit/xinitrc.d/99-chromebook-xmodmap.sh << 'SCRIPT'
-#!/bin/bash
-xmodmap -e "keycode 133 = Super_L"
-SCRIPT
-chmod +x /etc/X11/xinit/xinitrc.d/99-chromebook-xmodmap.sh
-
-# PulseAudio 感知音量曲线
-echo "flat-volumes = no" >> /etc/pulse/daemon.conf
-```
+| 桌面效果（WhiteSur + 更纱黑体 / Inter / JetBrains Mono） | Plymouth `debian-zen` 开机画面 |
+|---|---|
+| ![桌面预览](assets/desktop-preview.png) | ![开机画面预览](assets/boot-splash.png) |
 
 ---
 
-### `daily-optimizations/` — 日常使用优化（推荐）
+## 快速部署
 
-减少系统维护负担，自动保持干净。
+> 注意：`chromebook-audio-switch.sh` 和 `chromebook-audio-switch.service` 默认写了 `/run/user/1000`，如果 UID 不是 `1000` 请先修改。
 
-| 文件 | 用途 |
-|------|------|
-| `cleanup-caches.sh` | 关机/重启时自动清理：Firefox 缓存、微信聊天记录、缩略图、GStreamer/Mesa shader 缓存、APT 缓存、日志轮转。保留 cookie 和登录凭证 |
-| `cleanup-caches.service` | 清理脚本的 systemd 服务，关机前自动执行 |
-
-**其他日常优化**（通过命令设置，无独立文件）：
-
+### 1. 音频（外放补丁 + 3.5mm 耳机）
+先按 [AUDIO_DRIVER_FIX.md](driver-patches/AUDIO_DRIVER_FIX.md) 编译安装 `snd-soc-sof_da7219.ko`，再部署耳机切换与 PLL 修正：
 ```bash
-# 日志大小限制（最大 20M，保留 2 周）
-mkdir -p /etc/systemd/journald.conf.d
-cat > /etc/systemd/journald.conf.d/size-limit.conf << 'EOF'
-[Journal]
-SystemMaxUse=20M
-MaxRetentionSec=2week
-EOF
+# root 权限下执行：
+cp driver-patches/i2c-dev.conf /etc/modules-load.d/
+cp driver-patches/da7219-pll-fix.py driver-patches/chromebook-audio-switch.sh /usr/local/bin/
+chmod +x /usr/local/bin/da7219-pll-fix.py /usr/local/bin/chromebook-audio-switch.sh
+cp driver-patches/da7219-pll-fix.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now da7219-pll-fix.service
+# 同时按 AUDIO_DRIVER_FIX.md 在 PulseAudio analog-output-*.conf 末尾锁死 Line Out / Spk
 
-# APT 自动清理（每 7 天清理下载缓存）
-cat > /etc/apt/apt.conf.d/99-auto-clean << 'EOF'
-APT::Periodic::AutocleanInterval "7";
-APT::Periodic::MaxAge "7";
-EOF
+# 桌面用户下执行：
+mkdir -p ~/.config/pulse ~/.config/systemd/user
+cp driver-patches/pulse-default.pa ~/.config/pulse/default.pa
+cp driver-patches/chromebook-audio-switch.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now chromebook-audio-switch.service
+```
 
-# 开机速度：禁用不必要的服务
-systemctl disable NetworkManager-wait-online.service
-systemctl disable ModemManager.service
-systemctl disable avahi-daemon.service
-systemctl disable cups.service
-systemctl disable accounts-daemon.service
+### 2. 顶行键、OSD、窗口概览与触控板手势
+```bash
+apt install -y dunst brightnessctl rofi
 
-# 内核模块黑名单
-cat > /etc/modprobe.d/chromebook-optimizations.conf << 'EOF'
+# root 权限下执行：
+cp driver-patches/90-chromebook-toprow.hwdb /etc/udev/hwdb.d/
+cp driver-patches/90-chromebook-keyboard.conf /etc/X11/xorg.conf.d/
+sed -i 's/^XKBMODEL=.*/XKBMODEL="pc105"/' /etc/default/keyboard
+systemd-hwdb update && udevadm trigger --action=change /sys/class/input/event0
+
+cp driver-patches/chromebook-osd.sh driver-patches/window-overview.sh driver-patches/chromebook-gestured.py /usr/local/bin/
+chmod +x /usr/local/bin/chromebook-osd.sh /usr/local/bin/window-overview.sh /usr/local/bin/chromebook-gestured.py
+cp driver-patches/chromebook-gestured.service /etc/systemd/system/
+cp driver-patches/dunstrc /etc/dunst/
+systemctl enable --now chromebook-gestured.service
+
+# 桌面用户下绑定快捷键（确保 /commands/custom/ 下无 XF86Back/Forward/Reload 拦截）：
+xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/XF86LaunchA -n -t string -s /usr/local/bin/window-overview.sh
+xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/XF86AudioRaiseVolume -n -t string -s "/usr/local/bin/chromebook-osd.sh volume-up"
+xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/XF86AudioLowerVolume -n -t string -s "/usr/local/bin/chromebook-osd.sh volume-down"
+xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/XF86AudioMute -n -t string -s "/usr/local/bin/chromebook-osd.sh volume-mute"
+xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/XF86MonBrightnessUp -n -t string -s "/usr/local/bin/chromebook-osd.sh brightness-up"
+xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/XF86MonBrightnessDown -n -t string -s "/usr/local/bin/chromebook-osd.sh brightness-down"
+```
+
+### 3. 界面、字体与 Plymouth 开机画面
+```bash
+apt install -y fonts-sarasa-gothic plymouth plymouth-label
+mkdir -p ~/.config/gtk-3.0 && cp xfce-ui/gtk.css ~/.config/gtk-3.0/
+
+# 安装 debian-zen 开机画面：
+sudo cp -r xfce-ui/plymouth-debian-zen /usr/share/plymouth/themes/debian-zen
+sudo plymouth-set-default-theme -R debian-zen
+sudo systemctl mask plymouth-quit-wait.service
+```
+
+### 4. 开机提速与低内存调优（实测约 14.5 秒进桌面）
+```bash
+# /etc/default/grub（改完运行 update-grub）：
+GRUB_TIMEOUT=0
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 pci-stub.ids=8086:5ab6 nowatchdog audit=0 module_blacklist=edac_pnd2,cros_ec_lpcs,i2c_i801 acpi.ec_no_wakeup=1"
+
+# /etc/modprobe.d/chromebook-optimizations.conf（用 /bin/true 彻底跳过无用硬件探测）：
 blacklist mach_patch
 blacklist snd_soc_avs
 blacklist snd_soc_avs_da7219
@@ -178,137 +119,43 @@ blacklist snd_soc_avs_dmic
 blacklist snd_soc_avs_hdaudio
 blacklist microcode
 blacklist edac_pnd2
-blacklist cros_ec_lpcs
 blacklist parport_pc
 blacklist ppdev
 blacklist lp
-EOF
+blacklist cros_ec_lpcs
+blacklist i2c_i801
+install edac_pnd2 /bin/true
+install i2c_i801 /bin/true
+install cros_ec_lpcs /bin/true
 
-# GRUB 内核参数（跳过无用硬件检测）
-# 编辑 /etc/default/grub：
-# GRUB_CMDLINE_LINUX_DEFAULT="quiet module_blacklist=edac_pnd2 i915.enable_lspcon=0"
-# GRUB_TIMEOUT=0
-# 然后运行 update-grub
-
-# CPU / 内存优化
-# 降低 swappiness（默认 60 → 10，优先将应用保留在内存中）
-cat > /etc/sysctl.d/99-chromebook-memory.conf << 'EOF'
-vm.swappiness=10
-vm.vfs_cache_pressure=50
-EOF
-
-# Firefox about:config 低内存系统优化：
-#   browser.sessionhistory.max_total_viewers=4       （减少标签页内存）
-#   browser.sessionhistory.contentViewerTimeout=180   （加快标签页卸载）
-#   browser.sessionstore.interval=300000              （减少磁盘写入）
-#   browser.cache.disk.capacity=51200                 （50MB 磁盘缓存）
-#   browser.cache.memory.capacity=20480               （20MB 内存缓存）
-#   media.hardware-video-decoding.enabled=true        （VA-API 硬件解码）
-#   gfx.webrender.all=true                            （GPU 加速渲染）
-
-# 关闭不必要的服务，减少 CPU/内存占用
-systemctl --user disable xfce4-power-manager  # lid-watch 替代
-systemctl --user disable xfce4-screensaver
-systemctl --user disable xfce4-notifyd        # dunst 替代
-systemctl disable cups-browsed.service
-systemctl disable bluetooth.service            # 不用蓝牙
-
-# Firefox: 设置 dom.ipc.processCount=1 减少内容进程数
-# （极低内存系统，代价是降低页面隔离性）
-```
-
----
-
-### `personal-preferences/` — 个人偏好（可选，仅供参考）
-
-这些是作者的个人使用习惯，**并非必需**。其他用户可根据自身需求选择性参考。
-
-| 文件 | 用途 |
-|------|------|
-| `r.py` | SSH 远程执行工具。连接参数需自行配置。需要 `paramiko`（`pip install paramiko`） |
-
-**其他个人偏好**（无独立文件，仅供参考）：
-
-- 安装 blueman（蓝牙图形管理）、flameshot（截图）、thunar（文件管理器）
-- 安装微信/飞书 Linux 版
-- 安装 fcitx5 中文输入法
-- 安装 WhiteSur 主题 + Papirus 图标
-- 卸载不需要的软件包（quodlibet、xsane、system-config-printer 等）
-- 设置用户自动登录
-
-## 快速部署
-
-### 1. 修复声卡驱动
-
-```bash
-# 在 Chromebook 上，以 root 执行：
-python3 driver-patches/patch_da7219.py
-# 然后编译并安装模块（详见 AUDIO_DRIVER_FIX.md）
-reboot
-```
-
-详见 [AUDIO_DRIVER_FIX.md](driver-patches/AUDIO_DRIVER_FIX.md)。
-
-### 2. 部署 OSD 和手势
-
-```bash
-cp driver-patches/chromebook-osd.sh /usr/local/bin/ && chmod +x /usr/local/bin/chromebook-osd.sh
-cp driver-patches/chromebook-volumed.py /usr/local/bin/ && chmod +x /usr/local/bin/chromebook-volumed.py
-cp driver-patches/chromebook-gestured.py /usr/local/bin/ && chmod +x /usr/local/bin/chromebook-gestured.py
-cp driver-patches/chromebook-volumed.service /etc/systemd/system/
-cp driver-patches/chromebook-gestured.service /etc/systemd/system/
-cp driver-patches/chromebook-volume-restore.desktop /home/cc/.config/autostart/
-systemctl enable --now chromebook-volumed
-systemctl enable --now chromebook-gestured
-```
-
-### 3. 部署 dunst 和 UI 配置
-
-```bash
-apt install -y dunst
-cp driver-patches/dunstrc /etc/dunst/
-cp xfce-ui/gtk.css /home/cc/.config/gtk-3.0/
-```
-
-### 4. 部署自动清理
-
-```bash
+# 内存、journald 上限与关机清缓存：
+printf "vm.swappiness=10\nvm.vfs_cache_pressure=50\n" > /etc/sysctl.d/99-chromebook-memory.conf
+mkdir -p /etc/systemd/journald.conf.d
+printf "[Journal]\nSystemMaxUse=20M\nMaxRetentionSec=2week\n" > /etc/systemd/journald.conf.d/size-limit.conf
 cp daily-optimizations/cleanup-caches.sh /usr/local/bin/ && chmod +x /usr/local/bin/cleanup-caches.sh
-cp daily-optimizations/cleanup-caches.service /etc/systemd/system/
-systemctl enable cleanup-caches
+cp daily-optimizations/cleanup-caches.service /etc/systemd/system/ && systemctl enable cleanup-caches
+
+# 精简开机启动项（把 fstrim 改成每周定时任务）：
+systemctl disable NetworkManager-wait-online.service ModemManager.service avahi-daemon.service cups.service cups-browsed.service preload.service networking.service fstrim.service
+systemctl enable fstrim.timer
+systemctl --user disable xfce4-screensaver xfce4-notifyd
 ```
 
-### 5. Firefox VA-API 硬解
-
+### 5. 防合盖充电自动开机与误唤醒
+解决“关机状态下合盖插电自动开机，却卡在待机而不是关机”的问题，并防止待机时插拔电源被唤醒（需配合上方 GRUB 中的 `acpi.ec_no_wakeup=1`）：
 ```bash
-apt install -y intel-media-va-driver mesa-va-drivers
-mkdir -p /usr/share/firefox-esr/distribution
-cp driver-patches/policies.json /usr/share/firefox-esr/distribution/
-```
-
-### 6. 部署电源管理（合盖待机）
-
-```bash
-sudo cp power-management/10-suspend-cc.rules /etc/polkit-1/rules.d/
-cp power-management/lid-watch.service ~/.config/systemd/user/
+sudo cp power-management/90-disable-ac-wakeup.rules /etc/udev/rules.d/
+sudo cp power-management/10-suspend-user.rules /etc/polkit-1/rules.d/
+mkdir -p ~/.local/bin ~/.config/systemd/user
 cp power-management/lid-watch.sh ~/.local/bin/ && chmod +x ~/.local/bin/lid-watch.sh
-systemctl --user daemon-reload
-systemctl --user enable --now lid-watch.service
+cp power-management/lid-watch.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now lid-watch.service
 ```
 
-### 7. （可选）CPU / 内存优化
-
-```bash
-# 降低 swappiness（优先将应用保留在内存中）
-echo 'vm.swappiness=10' | sudo tee -a /etc/sysctl.d/99-chromebook-memory.conf
-echo 'vm.vfs_cache_pressure=50' | sudo tee -a /etc/sysctl.d/99-chromebook-memory.conf
-
-# 关闭 Chromebook 上不需要的服务
-sudo systemctl disable cups-browsed.service
-sudo systemctl disable bluetooth.service
-systemctl --user disable xfce4-screensaver
-systemctl --user disable xfce4-notifyd   # dunst 替代
-```
+### 6. 可选：Firefox 内存瘦身与 VA-API 硬解（4 GB 内存）
+在 Debian 13 (X11) 上用 `intel_gpu_top` 实测，Firefox ESR 是少数能稳定调通 N3350 `VDBOX` 核显硬解的浏览器（Chromium / Falkon / Epiphany 均回退软解），但默认多进程很容易吃掉 1.3 GB+ 内存：
+1. 部署 [policies.json](driver-patches/policies.json) 到 `/usr/share/firefox-esr/distribution/`（配合 `intel-media-va-driver` / `mesa-va-drivers`），开启 VA-API 硬解、低内存自动卸载闲置标签页（`browser.tabs.unloadOnLowMemory`）并把会话写入拉长到 5 分钟减少 eMMC 磨损。
+2. 在 `about:config` 或 `user.js` 中按需限制进程与缓存：`dom.ipc.processCount = 2`（极度吃紧可设 `1`）、`browser.sessionhistory.max_total_viewers = 4`、`browser.sessionhistory.contentViewerTimeout = 180`、`browser.cache.disk.capacity = 51200`、`browser.cache.memory.capacity = 20480`（可配合 `sudo apt-mark hold firefox-esr` 锁定 ESR 版本）。
 
 ## License
 

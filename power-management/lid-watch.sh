@@ -1,39 +1,33 @@
 #!/bin/bash
-# 合盖待机轮询服务
-# ==================
-# Chromebook (MrChromebox 固件) 的 lid switch 在非 ChromeOS 固件下
-# 不产生硬件中断事件，systemd-logind / xfce4-power-manager / evtest
-# 都无法感知合盖动作。此脚本每 2 秒轮询 ACPI lid 状态文件，
-# 检测到 closed 时执行待机。
-#
-# 根因：ChromeOS 设备的 lid switch 由嵌入式控制器 (EC) 管理，
-# MrChromebox 固件下 ACPI 事件通路失效。
+# One-shot cold-boot closed-lid guard (zero polling, 0% background CPU).
+# On Apollo Lake Chromebooks with MrChromebox UEFI, plugging in USB-C power
+# while shut down can cause the EC to auto-boot the machine. If booted with
+# the lid closed and no external display attached, power off cleanly instead
+# of dropping into S3 suspend.
 
 LID_DEVICE="/proc/acpi/button/lid/LID0/state"
-SUSPEND_CMD="systemctl suspend -i"
-
-# 防重复触发：合盖后不再重复发待机指令
-last_was_closed=0
 
 if [ ! -f "$LID_DEVICE" ]; then
-    echo "错误: 找不到 $LID_DEVICE" >&2
-    exit 1
+    exit 0
 fi
 
-logger -t "lid-watch" "Lid polling service started"
+read -r uptime_raw _ < /proc/uptime
+uptime_sec="${uptime_raw%%.*}"
+read -r _ lid_state < "$LID_DEVICE" 2>/dev/null
 
-while true; do
-    if [ -f "$LID_DEVICE" ]; then
-        state=$(awk '{print $2}' "$LID_DEVICE")
-        if [ "$state" = "closed" ]; then
-            if [ "$last_was_closed" -eq 0 ]; then
-                logger -t "lid-watch" "Lid closed, suspending..."
-                $SUSPEND_CMD &
-                last_was_closed=1
-            fi
-        else
-            last_was_closed=0
-        fi
+if [ "${uptime_sec:-999}" -lt 120 ] && [ "$lid_state" = "closed" ]; then
+    sleep 3
+    read -r _ lid_state < "$LID_DEVICE" 2>/dev/null
+    ext_connected=0
+    for status_file in /sys/class/drm/card*-DP-*/status /sys/class/drm/card*-HDMI-*/status; do
+        [ -f "$status_file" ] || continue
+        read -r drm_st < "$status_file" 2>/dev/null
+        [ "$drm_st" = "connected" ] && ext_connected=1 && break
+    done
+    if [ "$lid_state" = "closed" ] && [ "$ext_connected" -eq 0 ]; then
+        logger -t "lid-watch" "Cold-booted with lid closed (AC auto-power-on) and no external display; powering off."
+        systemctl poweroff -i
     fi
-    sleep 2
-done
+fi
+
+exit 0

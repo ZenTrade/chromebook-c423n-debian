@@ -15,3 +15,13 @@ modelbutton.flat {
 menu {
     padding: 8px;
 }
+
+/* 字体配置 */
+* {
+    font-family: "Inter", "Sarasa UI SC", "Sarasa Gothic SC", sans-serif;
+}
+
+/* 终端字体 */
+terminal, vte {
+    font-family: "JetBrains Mono", "Fira Code", "Sarasa Mono SC", monospace;
+}

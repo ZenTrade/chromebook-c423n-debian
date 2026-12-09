@@ -1,10 +1,13 @@
-// Allow cc user to run suspend/hibernate without password prompt
-// Required by lid-watch.service which calls `systemctl suspend -i`
+// Allow active local desktop user to run suspend/hibernate/poweroff without prompt
+// Used by lid-watch.service (cold-boot closed-lid poweroff) and idle suspend
 polkit.addRule(function(action, subject) {
-    if (subject.user == "cc" &&
+    if (subject.local && subject.active &&
         (action.id == "org.freedesktop.login1.suspend" ||
          action.id == "org.freedesktop.login1.suspend-multiple-sessions" ||
          action.id == "org.freedesktop.login1.suspend-ignore-inhibit" ||
+         action.id == "org.freedesktop.login1.power-off" ||
+         action.id == "org.freedesktop.login1.power-off-multiple-sessions" ||
+         action.id == "org.freedesktop.login1.power-off-ignore-inhibit" ||
          action.id == "org.freedesktop.login1.hibernate" ||
          action.id == "org.freedesktop.login1.hibernate-multiple-sessions")) {
         return polkit.Result.YES;

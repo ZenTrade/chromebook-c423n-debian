@@ -37,7 +37,7 @@ def find_user():
         if len(parts) >= 7 and int(parts[2]) >= 1000 and int(parts[2]) < 65534:
             if parts[6] in ['/bin/bash', '/bin/zsh', '/usr/bin/zsh']:
                 return int(parts[2]), parts[0], parts[5]
-    return 1000, 'cc', '/home/cc'
+    return 1000, 'user', '/home/user'
 
 
 def find_touchpad():

@@ -1,0 +1,14 @@
+# Chromebook C423N (Google Rabbid) 顶行键 —— canonical hwdb 路径
+# 60-evdev.rules:13-14 命中 DRIVERS=="atkbd" 导入 "evdev:atkbd:<dmi modalias>"，
+# 再由 :28 的 IMPORT{builtin}="keyboard" 调用 EVIOCSKEYCODE 写入内核键表。
+evdev:atkbd:dmi:*
+ KEYBOARD_KEY_3b=back
+ KEYBOARD_KEY_3c=forward
+ KEYBOARD_KEY_3d=refresh
+ KEYBOARD_KEY_3e=f11
+ KEYBOARD_KEY_3f=scale
+ KEYBOARD_KEY_40=brightnessdown
+ KEYBOARD_KEY_41=brightnessup
+ KEYBOARD_KEY_42=mute
+ KEYBOARD_KEY_43=volumedown
+ KEYBOARD_KEY_44=volumeup

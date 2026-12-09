@@ -1,0 +1,15 @@
+[Unit]
+Description=DA7219 PLL divider fix (BCLK 3.072MHz reference)
+After=sound.target
+
+[Service]
+Type=simple
+ExecStartPre=/sbin/modprobe i2c-dev
+ExecStart=/usr/bin/python3 /usr/local/bin/da7219-pll-fix.py
+Restart=always
+RestartSec=2
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+

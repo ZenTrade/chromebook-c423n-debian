@@ -1,0 +1,100 @@
+# Debian Zen Minimal Theme for Plymouth
+# Deep dark background, centered Debian logo, and subtle 6-line low-contrast ghost boot logs
+
+screen.w = Window.GetWidth();
+screen.h = Window.GetHeight();
+
+# Clean deep background (#0e1014)
+Window.SetBackgroundTopColor(0.055, 0.063, 0.078);
+Window.SetBackgroundBottomColor(0.055, 0.063, 0.078);
+
+# Centered Debian Logo (Foreground z=50)
+logo_raw = Image("logo.png");
+if (logo_raw) {
+    logo_sprite = Sprite(logo_raw);
+    logo_x = Window.GetX() + (screen.w / 2) - (logo_raw.GetWidth() / 2);
+    logo_y = Window.GetY() + (screen.h / 2) - (logo_raw.GetHeight() / 2) - 40;
+    logo_sprite.SetPosition(logo_x, logo_y, 50);
+    logo_sprite.SetOpacity(0.95);
+}
+
+# 6-line low-contrast Ghost Boot Log Buffer (Background z=10)
+NUM_LINES = 6;
+lines_text = [];
+lines_sprite = [];
+for (i = 0; i < NUM_LINES; i++) {
+    lines_text[i] = "";
+    lines_sprite[i] = Sprite();
+}
+
+fun push_log_line (text) {
+    if (!text || text == "") return;
+    
+    # Avoid duplicate consecutive lines
+    if (text == lines_text[NUM_LINES - 1]) return;
+    
+    # Shift lines up
+    for (i = 0; i < NUM_LINES - 1; i++) {
+        lines_text[i] = lines_text[i + 1];
+    }
+    lines_text[NUM_LINES - 1] = text;
+    
+    # Render lines with fading opacity & low-contrast slate grey
+    start_y = Window.GetY() + screen.h * 0.74;
+    line_height = 20;
+    
+    for (i = 0; i < NUM_LINES; i++) {
+        t = lines_text[i];
+        if (t != "") {
+            # Check error/warn keywords
+            is_err = 0;
+            s = String(t);
+            if (s.Contains("fail") || s.Contains("Fail") || s.Contains("FAIL") ||
+                s.Contains("error") || s.Contains("Error") || s.Contains("ERROR") ||
+                s.Contains("timeout") || s.Contains("Timeout")) {
+                is_err = 1;
+            }
+            
+            # Opacity ramps up from oldest (0.18) to newest (0.55)
+            alpha = 0.18 + (i / (NUM_LINES - 1)) * 0.37;
+            
+            if (is_err) {
+                img = Image.Text(t, 0.90, 0.28, 0.28, 0.95, "Sans 9");
+            } else {
+                # Low-contrast dark slate grey
+                img = Image.Text(t, 0.35, 0.39, 0.46, alpha, "Sans 9");
+            }
+            
+            if (img) {
+                lines_sprite[i].SetImage(img);
+                x_pos = Window.GetX() + (screen.w / 2) - (img.GetWidth() / 2);
+                y_pos = start_y + (i * line_height);
+                lines_sprite[i].SetPosition(x_pos, y_pos, 10);
+            }
+        }
+    }
+}
+
+# Handle systemd status updates (e.g. "systemd-journald.service", "NetworkManager.service", etc.)
+fun update_status_callback (status) {
+    if (!status || status == "") return;
+    # Clean up systemd status formatting if needed
+    push_log_line("starting " + status + " ...");
+}
+
+# Handle explicit plymouth messages
+fun message_callback (text) {
+    push_log_line(text);
+}
+
+Plymouth.SetUpdateStatusFunction(update_status_callback);
+Plymouth.SetMessageFunction(message_callback);
+
+# Quit fade out
+fun quit_callback () {
+    if (logo_sprite) logo_sprite.SetOpacity(0);
+    for (i = 0; i < NUM_LINES; i++) {
+        if (lines_sprite[i]) lines_sprite[i].SetOpacity(0);
+    }
+}
+Plymouth.SetQuitFunction(quit_callback);

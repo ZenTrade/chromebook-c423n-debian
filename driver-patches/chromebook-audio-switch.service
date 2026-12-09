@@ -1,0 +1,15 @@
+[Unit]
+Description=C423N 3.5mm/内置喇叭 自动切换（事件驱动）
+After=pulseaudio.service
+PartOf=pulseaudio.service
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+ExecStartPre=/usr/local/bin/chromebook-audio-switch.sh once
+ExecStart=/usr/local/bin/chromebook-audio-switch.sh watch
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

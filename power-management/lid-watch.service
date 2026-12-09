@@ -1,14 +1,11 @@
 [Unit]
-Description=Lid Switch Polling Service - Suspend on lid close
+Description=One-shot closed-lid AC auto-boot guard (power off if booted closed)
 Documentation=https://github.com/ZenTrade/chromebook-c432n-debian/tree/main/power-management
-# 解决 Chromebook (MrChromebox 固件) 合盖无中断事件的轮询方案
-After=network.target
+After=graphical-session-pre.target
 
 [Service]
-Type=simple
-ExecStart=/usr/local/bin/lid-watch.sh
-Restart=on-failure
-RestartSec=5
+Type=oneshot
+ExecStart=%h/.local/bin/lid-watch.sh
 
 [Install]
 WantedBy=default.target

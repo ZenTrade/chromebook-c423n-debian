@@ -1,8 +1,13 @@
+# 第三方主题源码（体积大，按需从上游克隆）
+WhiteSur-cursors/
+WhiteSur-gtk-theme/
+WhiteSur-icon-theme/
+
 # Python 缓存
 __pycache__/
 *.pyc
 
-# 第三方二进制包（用户自行下载最新版）
+# 第三方二进制包（自行下载最新版）
 *.deb
 *.xpi
 *.rpm
@@ -18,10 +23,16 @@ __pycache__/
 # NHLT 解析工具的输入文件
 tmp/
 
-# 部署/推送脚本（含 token，不应提交）
+# 本地排障记录与草稿（含内网 IP 等本机环境信息）
+reports/
+chrome_gpu.html
+xiaohongshu_post.md
+
+# 部署/推送脚本（含 token 或密码，禁止提交）
 _check_repo.py
 _git_commit.py
 _git_push.py
+push_github.py
 push_to_github.py
 check_token.py
 create_repo.py

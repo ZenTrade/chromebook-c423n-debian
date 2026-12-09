@@ -7,9 +7,12 @@
     "OverridePostUpdatePage": "",
     "Preferences": {
       "media.hardware-video-decoding.force-enabled": true,
-      "layers.gpu-process.force-enabled": true,
+      "media.ffmpeg.vaapi.enabled": true,
       "gfx.webrender.all": true,
-      "widget.dmabuf.force-enabled": true
+      "widget.dmabuf.force-enabled": false,
+      "layers.gpu-process.force-enabled": false,
+      "browser.tabs.unloadOnLowMemory": true,
+      "browser.sessionstore.interval": 300000
     }
   }
 }

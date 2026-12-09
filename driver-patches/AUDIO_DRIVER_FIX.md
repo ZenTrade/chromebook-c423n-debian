@@ -1,357 +1,198 @@
-# ASUS C432N Chromebook (Apollo Lake) — Debian 13 扬声器驱动修复
+# ASUS C423N / C432N Chromebook (Apollo Lake) — Debian 13 全链路音频修复记录
 
-## 硬件信息
+## 硬件与系统基线
 
-| 项目 | 值 |
-|------|-----|
-| 机型 | ASUS C432N (Coral baseboard) |
-| CPU | Intel N3350 (Apollo Lake / BXT) |
-| 音频 DSP | Intel SST `[8086:5a98]` |
-| 耳机 Codec | DA7219，挂载在 SSP1 |
-| 扬声器 Amp | MAX98357A，挂载在 SSP5 |
-| 数字麦克风 | DMIC (2ch) |
-| 系统 | Debian 13 trixie, 内核 `6.12.90+deb13-amd64` |
-| 驱动栈 | SOF (`snd-sof-pci-intel-apl`) |
+| 项目 | 实测信息 |
+|---|---|
+| 机型 / DMI | `Google Rabbid`（`Coral` 主板，常见型号 ASUS C423N / 仓库名 C432N） |
+| CPU / 平台 | Intel Celeron N3350（Apollo Lake / BXT） |
+| 音频 DSP | Intel SST `[8086:5a98]`，驱动 `snd-sof-pci-intel-apl` |
+| 声卡名称 | `sof-bxtda7219max`（platform：`bxt_da7219_mx98357a`） |
+| 扬声器通路 | `PCM hw:0,0` (`Speakers`) → MAX98357A（挂载在 **SSP5**） |
+| 耳机通路 | `PCM hw:0,1` (`Headset`，放音+麦) → Dialog DA7219（挂载在 **SSP1**，I2C `0x1a`） |
+| 数字麦克风 | `PCM hw:0,99` (`DMIC`, 2ch) |
+| 系统与内核 | Debian 13 (trixie)，锁定内核 `6.12.90+deb13-amd64` |
 
-## 根因
-
-内核模块 `snd_soc_sof_da7219` 的 `MODULE_DEVICE_TABLE(platform, board_ids[])` 缺少 `bxt_da7219_mx98357a` 条目。
-
-SOF 驱动在 ACPI 匹配阶段会根据 `soc-acpi-intel-bxt-match.c` 创建名为 `bxt_da7219_mx98357a` 的 platform device，
-但 `sof_da7219.c` 的 `board_ids[]` 中只有 GLK/CML/JSL 条目，没有 BXT 条目，
-导致 platform device 找不到 driver，扬声器（MAX98357A）和 DMIC 无法工作。
-
-这是上游回归 bug：旧的独立驱动 `bxt_da7219_max98357a.c` 被移除后，BXT 支持未迁移到新的统一驱动 `sof_da7219.c`。
+> **一句话总结**：这台机器在 Debian 13 上没有声音，不是单一问题，而是前后两道硬墙叠在一起——
+> 1. **第一道墙（外放与麦）**：内核 `sof_da7219` 驱动把 Apollo Lake (`bxt`) 的板级条目弄丢了，声卡根本认不出来；
+> 2. **第二道墙（3.5mm 耳机）**：声卡认出来之后，外放能响但耳机死活不出声——硬件本身是双独立 PCM，PulseAudio 默认只用喇叭那一路；更要命的是 DA7219 板级没有独立 MCLK，芯片拿 BCLK（3.072 MHz）锁相，驱动却按拓扑声明的 19.2 MHz 算分频，差了 6.25 倍，PLL 永远锁不上，音频数据压根进不了 DAC。
 
 ---
 
-## 踩过的坑（按严重程度排序）
+## 第一阶段：修通内置扬声器与 DMIC（内核模块补丁）
 
-### 坑 1：xz 压缩模块内核解压失败（`decompression failed with status 6`）
+### 1.1 根因
 
-**现象**：用 `xz -9` 压缩的 `.ko.xz` 模块，`modinfo` 能读取，但内核加载时报 `decompression failed with status 6`。
+旧的独立机器驱动 `bxt_da7219_max98357a.c` 被上游移除后，BXT 平台的支持没有完整迁进统一驱动 `sof_da7219.c`。SOF 在 ACPI 匹配阶段会按 `soc-acpi-intel-bxt-match.c` 创建一个名为 `bxt_da7219_mx98357a` 的 platform device，但 `snd_soc_sof_da7219` 的 `MODULE_DEVICE_TABLE(platform, board_ids[])` 里只有 GLK / CML / JSL，没有这一条，导致设备悬空、`aplay -l` 直接无声卡。
 
-**原因**：Debian 内核的 xz 解码器可能对某些 xz 压缩参数不兼容。`xz -9` 使用了内核解码器不支持的 LZMA2 参数。
+更坑的是端口编号：ACPI 描述让人误以为 DA7219 在 SSP2，但拆开 ACPI NHLT 表看 `ssp_mask=0x22`（bit 1 + bit 5），实际硬件接线是 **SSP1（DA7219）+ SSP5（MAX98357A）**。按 SSP2 编译会报 `ASoC: failed to load widget SSP1.OUT`。
 
-**解决**：直接安装未压缩的 `.ko` 文件，不压缩。内核会自动识别未压缩的模块。
+### 1.2 部署步骤（从 Debian 内核源码编译单模块）
 
-### 坑 2：vermagic 不匹配
-
-**现象**：编译出的模块 vermagic 是 `6.12.90 SMP preempt...`，缺少 `+deb13-amd64` 后缀。
-
-**原因**：`include/generated/utsrelease.h` 在 `make modules_prepare` 时就已生成，之后修改 `.config` 中的 `CONFIG_LOCALVERSION` 不会自动更新。
-
-**解决**：修改 `.config` 后，手动覆盖 `include/generated/utsrelease.h`，然后重新编译模块。
-
-### 坑 3：SSP 端口映射错误
-
-**现象**：模块加载成功但 topology 加载失败，`ASoC: failed to load widget SSP1.OUT`。
-
-**原因**：最初根据 ACPI 描述将 DA7219 配置在 SSP2，但 NHLT 表显示 `ssp_mask=0x22`（bit1=SSP1, bit5=SSP5），实际硬件是 SSP1+SSP5。
-
-**解决**：将 `SOF_SSP_PORT_CODEC(2)` 改为 `SOF_SSP_PORT_CODEC(1)`。**NHLT 永远比 ACPI 更可信。**
-
-### 坑 4：PulseAudio `default-sink` 指向不存在的 sink
-
-**现象**：PulseAudio sink 存在且状态正常，但 `paplay` 报 `流错误：无此实体`，Firefox 无声。
-
-**原因**：`/etc/pulse/client.conf.d/chromebook.conf` 设置了 `default-sink = headset`，这是之前 ChromeOS 时代的配置，指向一个不存在的 sink。PulseAudio 尝试将流路由到不存在的 sink，导致失败。
-
-**解决**：修改 `chromebook.conf`，将 `default-sink` 指向正确的 ALSA sink 名称。
-
-### 坑 5：PulseAudio 自动切回 off profile
-
-**现象**：手动 `set-card-profile 0 output:stereo-fallback` 后，PulseAudio 过一会自动切回 `off`。
-
-**原因**：`module-switch-on-port-available` 检测到扬声器端口 "not available"（因为 `Line Out Jack` 检测为 off），自动将 profile 切回 `off`。
-
-**解决**：在用户级 `default.pa` 中 `unload-module module-switch-on-port-available`。
-
-### 坑 6：apt/dpkg 被锁
-
-**现象**：backports 内核安装进程 (PID 2104) 长时间占用 dpkg 锁，无法 `apt install`。
-
-**解决**：手动下载 `.deb` 包，用 `dpkg-deb -x` 提取到本地目录（如 `/root/local-prefix/`），绕过 dpkg。
-
-### 坑 7：编译依赖缺失（libssl-dev, libelf-dev, flex, bison, m4）
-
-**现象**：`make modules_prepare` 依次报错缺少 openssl 头文件、objtool 编译失败等。
-
-**解决**：手动下载 `.deb` 包并提取。注意多架构头文件（如 `opensslconf.h` 在 `x86_64-linux-gnu/openssl/` 下）需要复制到 `/usr/include/openssl/`。objtool 可以从 `/lib/modules/$(uname -r)/build/tools/objtool/` 直接复制。
-
-### 坑 8：`module.lds` 缺失
-
-**现象**：编译模块时 `scripts/module.lds` 不存在。
-
-**解决**：从 `scripts/module.lds.S` 手动预处理生成：
-```bash
-gcc -E -P -D__KERNEL__ -I./include -I./arch/x86/include ... -o scripts/module.lds scripts/module.lds.S
-```
-
-### 坑 9：运行时 rmmod snd_* 模块导致 D 状态死锁（⚠️ 致命）
-
-**现象**：`rmmod snd_sof_pci_intel_apl` 或 `rmmod snd_soc_acpi_intel_match` 后，PulseAudio 和 Xorg 进入 D 状态（不可中断睡眠），`kill -9` 无效，`systemctl restart lightdm` 也卡住，系统无法正常关机或重启。
-
-**原因**：SOF 驱动在 probe 时会注册 DMA 传输、固件加载等内核资源。PulseAudio 持有 `/dev/snd/*` 文件描述符，Xorg 通过 PulseAudio 间接依赖音频子系统。rmmod 时内核尝试释放这些资源，但进程仍在使用，导致死锁。D 状态进程无法被信号杀死，只能重启。
-
-**解决**：**永远不要在运行时 rmmod 任何 snd_* 模块。** 所有音频驱动的修改必须通过编译替换 `.ko` 文件 + reboot 完成。如果系统已卡死，唯一恢复方式是 `echo b > /proc/sysrq-trigger`（需先 `echo 1 > /proc/sys/kernel/sysrq`）或长按电源键强制关机。
-
-### 坑 10：内存补丁路线全线失败（⚠️ 浪费大量时间）
-
-**现象**：尝试了多种运行时修改内核内存的方法，全部失败：
-
-| 方法 | 失败原因 |
-|------|----------|
-| `ioremap_cache` 修改 NHLT 物理内存 | 修改后 `acpi_get_table` 仍返回原始大小，SOF 驱动读不到修改 |
-| `kprobe` 钩取未导出内核函数 | `register_kprobe` 返回 `-ENOENT`，未导出符号无法通过 kprobe 获取 |
-| `__symbol_get` 获取 machine table 符号 | 部分数据符号无法通过此方式获取 |
-| 修改 machine table `drv_name` 指针（bxt→glk） | 写入成功，但 `glk_da7219_def` 驱动的 DAI link 用 SSP1，而 topology `sof-apl-da7219.tplg` 引用 SSP5，导致 `ASoC: failed to add widget SSP5.OUT` (-22) |
-| 修改 machine table `id` 字段（bxt→glk） | 写入成功，但需要卸载重载 `snd_soc_acpi_intel_match` 才能生效，触发坑 9 的 D 状态死锁 |
-| `modprobe install` hook 自动执行补丁 | hook 脚本内调用 `modprobe snd_soc_acpi_intel_match`，触发 hook 自身，形成无限递归 |
-| `find_ptr.ko` 扫描内核内存 | KASLR 导致每次重启后模块地址变化，硬编码地址在新启动后失效 |
-
-**结论**：运行时内存补丁在这条路线上不可行。正确做法是从源码编译替换模块。
-
-### 坑 11：ACPI CPIO override 导致内核 panic
-
-**现象**：将修改后的 NHLT 表打包为 `acpi_override.cpio`，通过 GRUB 的 `acpi_tbl_override=1` 加载，启动时 kernel panic：`VFS: Unable to mount root fs on unknown-block(0,0)`。
-
-**原因**：initrd 中的 ACPI 表覆盖机制与 Debian 的 initramfs 格式不兼容，导致内核无法正确解析后续的 initrd 内容，找不到根文件系统。
-
-**解决**：不要使用 ACPI CPIO override。如果必须修改 ACPI 表，考虑编译自定义内核或使用 DSDT override（但后者同样有风险）。
-
-### 坑 12：dbus-x11 缺失导致桌面登录失败
-
-**现象**：LightDM 登录界面输入密码后弹出错误"未能与设置服务器联系"、"执行子进程 dbus-launch 失败（没有那个文件或目录）"，关闭错误提示后鼠标光标消失，键盘无反应。
-
-**原因**：`dbus-launch` 命令由 `dbus-x11` 包提供，Debian 13 默认不安装此包。XFCE 会话启动依赖 `dbus-launch`，缺失时整个桌面会话无法初始化。
-
-**解决**：
-```bash
-apt install dbus-x11
-systemctl restart lightdm
-```
-
-### 坑 13：GLK 驱动与 APL topology 的 SSP 不匹配
-
-**现象**：将 machine table `drv_name` 从 `bxt_da7219_mx98357a` 改为 `glk_da7219_def` 后，驱动成功绑定，但 topology 加载失败：`ASoC: failed to add widget SSP5.OUT`，错误码 -22 (EINVAL)。
-
-**原因**：
-- `sof-apl-da7219.tplg`（APL 平台 topology）定义了 SSP5 用于扬声器（MAX98357A）
-- `glk_da7219_def` 驱动的 DAI link 定义扬声器在 SSP1
-- 两者 SSP 编号不一致，topology 中的 SSP5 widget 在驱动中找不到对应的 DAI link
-
-**关键对比**：
-
-| 驱动 | 耳机 SSP | 扬声器 SSP | 对应 topology |
-|------|----------|-----------|---------------|
-| `bxt_da7219_mx98357a`（缺失，上游原版） | SSP2 | SSP5 | `sof-apl-da7219.tplg` |
-| `bxt_da7219_mx98357a`（缺失，本机修正版） | SSP1 | SSP5 | `sof-apl-da7219.tplg` |
-| `glk_da7219_def`（存在） | SSP1 | SSP1 | `sof-glk-da7219.tplg` |
-
-> ⚠️ 上游原版 `bxt_da7219_mx98357a` 驱动将 DA7219 配置在 SSP2，但本机 NHLT 表显示 `ssp_mask=0x22`（SSP1+SSP5），DA7219 实际在 SSP1。编译时需将 `SOF_SSP_PORT_CODEC` 从 2 改为 1（见坑 3）。
-
-**结论**：不能简单地将 BXT 的 `drv_name` 指向 GLK 驱动，因为 GLK 驱动的扬声器在 SSP1，而本机扬声器在 SSP5。必须在 `sof_da7219.c` 中新增 BXT 专用条目，指定 SSP1（耳机）+ SSP5（扬声器）。
-
-### 坑 14：KASLR 使硬编码内核地址在重启后失效
-
-**现象**：在当前启动中通过 `find_ptr.ko` 扫描到 `bxt_da7219_mx98357a` 字符串地址为 `0xffffffffc101d8f7`，重启后同一地址读取到的是无关数据。
-
-**原因**：KASLR (Kernel Address Space Layout Randomization) 在每次启动时随机化内核模块的加载地址。`/proc/modules` 中显示的地址每次都不同。
-
-**教训**：任何依赖硬编码内核地址的方案都不具备跨重启的持久性。这也进一步印证了坑 10 的结论——内存补丁路线不可行。
-
-### 坑 15：speaker-test 进程卡入 D 状态
-
-**现象**：运行 `speaker-test` 测试扬声器时，如果底层驱动有问题，speaker-test 进程会进入 D 状态，无法 `kill -9`，也无法正常关机。
-
-**原因**：speaker-test 打开了 ALSA PCM 设备，当驱动层出现死锁或资源未释放时，进程在内核态等待 I/O，进入不可中断睡眠。
-
-**解决**：避免在驱动不稳定时运行 speaker-test。如果已卡死，用 `echo b > /proc/sysrq-trigger` 强制重启。
-
----
-
-## 成功部署步骤（从零开始）
-
-### 前提
-
-- Debian 13 trixie 已安装，内核 `6.12.90+deb13-amd64`
-- SSH 连接可用（本工作区用 `r.py` 通过 paramiko 远程连接 Chromebook）
-- 有 root 权限
-
-### 步骤 1：安装编译依赖
+1. **安装编译依赖**：
 
 ```bash
 apt install -y build-essential bc bison flex libelf-dev libssl-dev \
   dwarves zstd kmod cpio rsync linux-headers-$(uname -r)
 ```
 
-如果 apt 被锁，手动下载 `.deb` 并提取到 `/root/local-prefix/`。
-
-### 步骤 2：获取内核源码
+2. **拉取对应版本内核源码并准备构建树**：
 
 ```bash
 mkdir -p /root/linux-src && cd /root/linux-src
 apt source linux
-# 校验源码版本与 uname -r 一致
-head -5 linux-6.12.*/Makefile
-```
-
-### 步骤 3：配置内核
-
-```bash
 cd /root/linux-src/usr/src/linux-source-6.12/
 cp /boot/config-$(uname -r) .config
-
-# 设置 LOCALVERSION 使 vermagic 匹配
-# 在 .config 中找到 CONFIG_LOCALVERSION="" 改为 CONFIG_LOCALVERSION="+deb13-amd64"
-
+# 把 .config 里的 CONFIG_LOCALVERSION="" 改为 CONFIG_LOCALVERSION="+deb13-amd64"
 make olddefconfig
 make modules_prepare
 ```
 
-### 步骤 4：打补丁
-
-运行 `patch_da7219.py`（在 Chromebook 上执行），对 `sof_da7219.c` 添加 4 处修改：
-1. `SOF_DA7219_BXT_BOARD BIT(4)` 宏定义
-2. `BXT_LINK_ORDER` (AMP→CODEC→DMIC01→HDMI)
-3. `audio_probe()` 中的 BXT 处理分支
-4. `board_ids[]` 中的 `bxt_da7219_mx98357a` 条目
-
-### 步骤 5：编译模块
+3. **运行补丁脚本并编译**：
 
 ```bash
-cd /root/linux-src/usr/src/linux-source-6.12/
+python3 driver-patches/patch_da7219.py
 make M=sound/soc/intel/boards/ modules
-```
-
-验证：
-```bash
-modinfo sound/soc/intel/boards/snd-soc-sof_da7219.ko | grep -E 'vermagic|alias:bxt'
-# 应输出：
+modinfo sound/soc/intel/boards/snd-soc-sof_da7219.ko | grep -E 'vermagic|alias:.*bxt'
+# 确认输出包含：
 # vermagic:       6.12.90+deb13-amd64 SMP preempt mod_unload modversions
 # alias:          platform:bxt_da7219_mx98357a
 ```
 
-### 步骤 6：安装模块
+4. **安装未压缩的 `.ko` 并重启**：
 
 ```bash
-# 备份旧模块
-TS=$(date +%s)
-mkdir -p ~/audio-backup/$TS
-cp /lib/modules/$(uname -r)/kernel/sound/soc/intel/boards/snd-soc-sof_da7219.ko.* ~/audio-backup/$TS/
-
-# 安装新模块（未压缩）
-cp sound/soc/intel/boards/snd-soc-sof_da7219.ko \
-   /lib/modules/$(uname -r)/kernel/sound/soc/intel/boards/
-
+cp /lib/modules/$(uname -r)/kernel/sound/soc/intel/boards/snd-soc-sof_da7219.ko.* /root/
+cp sound/soc/intel/boards/snd-soc-sof_da7219.ko /lib/modules/$(uname -r)/kernel/sound/soc/intel/boards/
 depmod -a
 update-initramfs -u
+reboot
 ```
 
-### 步骤 7：配置 PulseAudio
+> **注意内核升级风险**：Debian 13 后续如果通过 `apt` 升到新版内核（例如实测升到 `6.12.118+deb13-amd64`），新内核自带的 `snd-soc-sof_da7219.ko` 依然没有这个补丁，会再次丢失声卡。如果不想每次小版本升级都重编模块，建议把当前工作内核标为手动保留，或在升级后重跑一遍编译流程。
 
-运行 `deploy_audio.py`（从 Windows 远程执行），自动完成：
-1. 创建 UCM 配置文件
-2. 修复 `/etc/pulse/client.conf.d/chromebook.conf`
-3. 创建用户级 `default.pa`（卸载 `module-switch-on-port-available`）
-4. 创建 systemd 服务自动激活 card profile
+### 1.3 第一阶段踩过的典型坑
 
-### 步骤 8：Reboot 验证
-
-```bash
-uname -r                          # 6.12.90+deb13-amd64
-aplay -l                          # 应列出 Speakers / Headset / HDMI
-speaker-test -D plughw:CARD=sofbxtda7219max,DEV=0 -c 2 -t wav -l 1
-pactl list sinks short            # 应有 alsa_output...stereo-fallback
-pactl list sink-inputs short      # Firefox 播放时应有音频流
-```
+| 坑 | 现象 / 原因 | 应对方式 |
+|---|---|---|
+| `xz -9` 压缩模块加载失败 | Debian 内核解压器对高压缩率 LZMA2 参数不兼容，报 `decompression failed with status 6` | 直接安装未压缩的 `.ko` 文件，内核直接识别 |
+| `vermagic` 缺 `+deb13-amd64` | `include/generated/utsrelease.h` 在 `modules_prepare` 时已生成，后改 `.config` 不联动更新 | 改完 `CONFIG_LOCALVERSION` 后手动核对并覆盖 `utsrelease.h` 再编 |
+| 运行时 `rmmod snd_*` 死锁 | PulseAudio 占用 `/dev/snd/*`，卸载 SOF 模块会导致进程卡死在 `D` 状态、`kill -9` 无效且无法正常关机 | **严禁**热拔插卸载 `snd_*` 模块，替换 `.ko` 后直接 `reboot` |
+| `speaker-test` 驱动异常时卡死 | 底层驱动出错时打开 PCM 会让进程卡入 `D` 状态 | 驱动未就绪前别跑阻塞式音频测试；卡死只能 SysRq `echo b > /proc/sysrq-trigger` |
+| 运行时内存补丁 / ACPI CPIO 覆盖 | KASLR 重启漂移、未导出符号钩不到、CPIO override 触发 `VFS: Unable to mount root fs` panic | 放弃运行时内存打补丁和 CPIO 注入，老老实实源码重编单个 `.ko` |
+| GLK 驱动借壳代打失败 | 把 `bxt_da7219_mx98357a` 强行改指 `glk_da7219_def` 会报错 `-22` (`failed to add widget SSP5.OUT`) | GLK 的喇叭在 SSP1，本机在 SSP5，不能混用，必须新增 BXT 条目 |
+| `dbus-x11` 缺失 | LightDM 登录报 `dbus-launch` 不存在、桌面进不去 | `apt install dbus-x11` |
+| `GRUB saved_entry` 缺子菜单前缀 | 升级内核后想靠 `saved_entry` 回退旧内核，漏了 `gnulinux-advanced-...>` 前缀导致静默回退第 0 项 | 用完整复合 ID 或直接清理不需要的故障内核并 `update-grub` |
 
 ---
 
-## 一键部署（推荐）
+## 第二阶段：修通 3.5mm 有线耳机（双通路路由 + DA7219 PLL 时钟）
 
-如果 Chromebook 已准备好内核源码和编译依赖，可以直接从 Windows 运行：
+外放正常之后，插上 3.5mm 耳机（含 Apple 四段式线控耳机）往往会出现三种怪现象：
+1. 开机不插耳机时，系统默认变成 `auto_null`（哑火）；
+2. 插上耳机那一瞬间，喇叭突然放大响一声，然后耳机里依然毫无动静；
+3. 就算把音频流手动搬到耳机设备上、`pcm1p` 跑成 `RUNNING`、ALSA 开关和 DAPM 电源树全显示 `On`，耳机里还是彻底静音。
 
-```powershell
-python deploy_audio.py
+这三件事对应三个叠加在一起的底层问题，缺一不可。
+
+### 2.1 为什么开机没插耳机也会无声：`Line Out Jack` 拖垮了整个 Profile
+
+PulseAudio 默认规则 `analog-output-lineout.conf` 里有一句 `[Jack Line Out] required-any = any`。但这台机器外放走 `Spk Switch`（MAX98357A），`Line Out Jack`（`numid=68`）硬件状态永远是 `off`。
+
+未插耳机时，`Headphone Jack`（`numid=66`）也是 `off`。两个端口同时被判定为 `not available`，PulseAudio 干脆把整张声卡切到 `Active Profile: off`，退回虚拟设备 `auto_null`。
+
+### 2.2 为什么不能直接用 ALSA UCM2，也不能只靠单一 Sink
+
+查 `/proc/asound/pcm` 可以看到，外放和耳机是两条完全独立的物理 PCM：
+
+```text
+00-00: Speakers (*) : playback 1             # MAX98357A (hw:0,0)
+00-01: Headset (*)  : playback 1 : capture 1 # DA7219    (hw:0,1)
 ```
 
-此脚本自动完成步骤 4-8（打补丁→编译→安装→UCM→PulseAudio→systemd→reboot→验证）。
+PulseAudio 默认生成的 `output:stereo-fallback` 只绑定了 `hw:0,0`。而 Debian 自带的 UCM2 配置虽然文件都在，但 `alsaucm -c sof-bxtda7219max` 永远报 `-2 ENOENT`——`strace` 跟踪下来是因为 `alsa-lib` 把 17 个字符的声卡名 `sof-bxtda7219max` 截断成了 16 个字符 `sof-bxtda7219ma` 去找 `conf.d/`，永远匹配不上。
 
----
+因此采用**双 Sink + 事件驱动切换**方案：
+- 用 `~/.config/pulse/default.pa`（`driver-patches/pulse-default.pa`）保留系统默认配置并卸载 `module-switch-on-port-available`，避免 PulseAudio 抢回端口或自己切 `off`。
+- 修改 `/usr/share/pulseaudio/alsa-mixer/paths/analog-output-headphones.conf` 与 `analog-output-lineout.conf` 末尾段落，明确锁定 `Line Out` 和 `Spk` 开关，防止切换瞬间端口抖动把喇叭打开：
+  - `analog-output-headphones.conf` 末尾追加：
+    ```ini
+    [Element Line Out]
+    switch = off
+    volume = off
 
-## Chromebook 桌面配置（新系统安装后）
+    [Element Spk]
+    switch = off
+    volume = off
+    ```
+  - `analog-output-lineout.conf` 末尾追加：
+    ```ini
+    [Element Line Out]
+    switch = on
+    volume = merge
 
-音频驱动修复完成后，还需要配置 Chromebook 的桌面环境：
+    [Element Spk]
+    switch = on
+    volume = merge
+    ```
+  > 提示：这两个文件属于 `pulseaudio` 发行版包文件，遇到 `apt upgrade` 升级 pulseaudio 后需要重新追加一次。
+- 用 `driver-patches/chromebook-audio-switch.sh`（配合用户态服务 `chromebook-audio-switch.service`）通过 `pactl subscribe` 监听事件（零轮询，空闲 CPU 占用为 0）：
+  - 动态加载绑在 `hw:0,1`（48 kHz 2ch）的独立 sink `alsa_output.headset_da7219`；
+  - 读取只读插孔状态 `amixer -c 0 cget numid=66`；
+  - 插上时：静音喇叭 sink → 关 `Spk` / `Line Out` → 打开 `numid=62 (Headphone Switch)` 并把 `Headphone` 硬件增益设为 `55`（`-2 dB`，避免被 `alsactl` 存成 `0 / -57 dB`）→ 把新建或已有的浏览器音频流（`sink-inputs`）实时搬到 `alsa_output.headset_da7219`；
+  - 拔出时：先静音耳机并关 `Headphone Switch` → 打开 `Spk` / `Line Out` → 恢复喇叭 sink 并搬回音频流。
 
-```bash
-# 1. 键盘和 XFCE 基础配置
-bash setup_keyboard_theme.sh
+### 2.3 真正的最后一道墙：DA7219 PLL 分频算错 6.25 倍（`SRM failed to lock`）
 
-# 2. 安装 WhiteSur macOS 风格主题
-bash setup_themes.sh
+前面所有路由、开关、增益都打通之后，实测出现了非常具有迷惑性的假象：
+- `pactl list sink-inputs` 显示 Firefox 的流已经稳稳落在 `alsa_output.headset_da7219`；
+- `/proc/asound/card0/pcm1p/sub0/status` 显示 `state: RUNNING`，`hw_params` 为 `S16_LE / 2ch / 48000`；
+- `/sys/kernel/debug/asoc/.../dapm/` 下从 `Playback`、`SSP1.OUT`、`DACL/DACR`、`Mixout`、`Headphone PGA`、`HPL/HPR` 到 `Charge Pump` 全部为 `On`；
+- 但耳机里依然一点声音都没有。
 
-# 3. Firefox 硬件加速
-cp firefox_user.js ~/.mozilla/firefox/<profile>/.default/user.js
-```
+之前很容易把 `dmesg` 里成对出现的 `da7219: SRM failed to lock` 当成插孔检测时的无害警告，而且误以为 `pcm1p RUNNING` 就等于音频已经送到耳机口。实际上：**`RUNNING` 只代表应用层缓冲区在按时序消费，不代表 I2S 时钟锁住了，更不代表 DAC 吃进了数据。**
 
----
+用 `regmap`（`/sys/kernel/debug/regmap/i2c-DLGS7219:00/registers`）和原生 I2C 读写交叉读取芯片寄存器（I2C 总线 `0`，地址 `0x1a`），真相一目了然：
 
-## 文件清单
+| 寄存器 | 名称 | 驱动写入值 | 实际含义 |
+|---|---|---|---|
+| `0x20` | `PLL_CTRL` | `0x8c` | `MODE=2 (SRM)`，`INDIV=3`（**/8 分频**） |
+| `0x22` / `0x23` | `PLL_FRAC_TOP/BOT` | `0x1e` / `0xb8` | 小数分频 `0x1eb8 = 7864` |
+| `0x24` | `PLL_INTEGER` | `0x28` (`40`) | 整数分频 `40` |
+| `0x25` | `PLL_SRM_STS` | `0x65` / `0x45` | **`bit7 (SRM_LOCK) = 0`**（未锁定），**`bit4 (MCLK) = 0`**（实际参考源是 **BCLK**） |
 
-### 核心文件（音频驱动修复）
+把驱动算出来的参数代入 `da7219_set_pll()` 的目标输出频率 $98.304\text{ MHz}$ 反推回去：
 
-| 文件 | 用途 |
-|------|------|
-| `deploy_audio.py` | **一键部署脚本**：从 Windows 远程完成步骤 4-7 的所有操作 |
-| `r.py` | SSH 远程执行工具：`python r.py "command"` |
-| `patch_da7219.py` | 内核源码补丁：为 sof_da7219.c 添加 BXT 支持（4 处修改） |
-| `upload_patch.py` | 上传并执行 patch_da7219.py（仅补丁，不编译；完整部署用 deploy_audio.py） |
-| `parse_nhlt.py` | NHLT 表解析工具：调试时用于确认 SSP 端口映射 |
-| `AUDIO_DRIVER_FIX.md` | 本文档：工作成果、踩坑记录、部署步骤 |
+$$\text{freq\_ref} = \frac{98.304}{40 + 7864/8192} = 2.4\text{ MHz}, \qquad \text{mclk\_rate} = 2.4 \times 8 = 19.2\text{ MHz}$$
 
-### Chromebook 桌面配置
+也就是说，拓扑 `sof-apl-da7219.tplg` 里向驱动声明了 `mclk = 19.2 MHz`，但这块主板上**根本没有给 DA7219 接独立 MCLK**。芯片实际只能拿 SSP1 的 **BCLK** 当参考时钟：
 
-| 文件 | 用途 |
-|------|------|
-| `chromebook-init.sh` | XFCE 桌面初始化脚本（主题、快捷键、音频重启），登录时自动执行 |
-| `chromebook-osd.sh` | 音量/亮度 OSD 通知脚本，由 XFCE 快捷键调用 |
-| `chromebook-keys.sh` | Chromebook 顶行按键 xmodmap 映射（F1-F10 → 多媒体键） |
-| `setup_keyboard_theme.sh` | 键盘和 XFCE 一键配置脚本（新系统首次配置） |
-| `setup_themes.sh` | WhiteSur macOS 风格主题安装脚本（从 GitHub 下载） |
-| `firefox_user.js` | Firefox VA-API 硬件加速配置（复制到 profile 目录） |
-| `firefox-vaapi-config.md` | Firefox VAAPI 配置详细说明 |
+$$\text{BCLK} = 48\text{ kHz} \times 64 = 3.072\text{ MHz}$$
 
-### 备选方案参考（未使用，保留供参考）
+把基于 $19.2\text{ MHz}$ 算出来的分频器套在 $3.072\text{ MHz}$ 的参考时钟上，频率直接差了 **6.25 倍**（$19.2 / 3.072 = 6.25$），SRM 状态机原地卡死、`SRM_LOCK` 永远为 0，I2S 数据被直接挡在 DAC 门外。
 
-| 目录/文件 | 说明 |
-|-----------|------|
-| `snd_soc_avs_max98357a/` | 路线3 (driver_override) 的 AVS out-of-tree 驱动，未使用 |
-| `nhlt_patcher/` | 调试阶段的 NHLT 表补丁工具集（9 个内核模块），未使用 |
+### 2.4 寄存器修正与持久化（`da7219-pll-fix`）
 
-### 第三方主题资源
+按实际 BCLK $3.072\text{ MHz}$ 重算分频（先 `/2` 得到 $1.536\text{ MHz}$，再乘以 `64` 正好等于 $98.304\text{ MHz}$，无需小数分频）：
 
-| 目录 | 说明 |
-|------|------|
-| `WhiteSur-gtk-theme/` | WhiteSur GTK 主题源码（也可从 GitHub 下载） |
-| `WhiteSur-icon-theme/` | WhiteSur 图标主题源码（也可从 GitHub 下载） |
-| `WhiteSur-cursors/` | WhiteSur 光标主题源码（也可从 GitHub 下载） |
+| 寄存器 | 驱动原值（错） | 修正值 | 含义 |
+|---|---|---|---|
+| `0x20` (`PLL_CTRL`) | `0x8c` | **`0x80`** | `SRM` + `INDIV_2_TO_4_5`（`/2`） |
+| `0x22` (`PLL_FRAC_TOP`) | `0x1e` | **`0x00`** | 小数部分清零 |
+| `0x23` (`PLL_FRAC_BOT`) | `0xb8` | **`0x00`** | 小数部分清零 |
+| `0x24` (`PLL_INTEGER`) | `0x28` (`40`) | **`0x40` (`64`)** | `98.304 / 1.536 = 64` |
 
----
+写入这四个寄存器后，`0x25` 立刻变成 **`0xe7`**（`bit7 SRM_LOCK = 1`），`dmesg` 不再刷 `SRM failed to lock`，3.5mm 耳机即刻出声。
 
-## Chromebook 上的关键部署文件
+由于内核驱动每次启动耳机放音时都会通过 `platform_clock_control()` 把错误的分频重新写进芯片，因此通过 `driver-patches/da7219-pll-fix.py` + `driver-patches/da7219-pll-fix.service` 做轻量守护：仅当 `/proc/asound/card0/pcm1p/sub0/status` 处于 `RUNNING` 且 `0x25` 的 `bit7` 为 `0` 时重写上述 4 个寄存器（非耳机播放时直接跳过）。
 
-以下是成功部署后 Chromebook 上的文件，重装系统后需要重新创建：
+> **重启后再次失效的头号陷阱**：Debian 默认不自动加载 `i2c-dev` 内核模块，开机后 `/dev/i2c-0` 不存在，守护脚本会静默报错跳过。务必部署 `driver-patches/i2c-dev.conf` 到 `/etc/modules-load.d/`，并在 service 中保留 `ExecStartPre=/sbin/modprobe i2c-dev` 双保险。
 
-| 路径 | 用途 |
-|------|------|
-| `/lib/modules/6.12.90+deb13-amd64/kernel/sound/soc/intel/boards/snd-soc-sof_da7219.ko` | 编译后的模块（未压缩，勿用 xz 压缩！） |
-| `/usr/share/alsa/ucm2/Intel/sof-bxtda7219max/` | UCM 配置（sof-bxtda7219max.conf, HiFi.conf, Hdmi.conf） |
-| `/usr/share/alsa/ucm2/conf.d/sof-bxtda7219max/sof-bxtda7219max.conf` | UCM 注册文件 |
-| `/etc/pulse/client.conf.d/chromebook.conf` | PulseAudio 默认 sink/source 配置 |
-| `/home/cc/.config/pulse/default.pa` | 用户级 PA 配置（卸载 module-switch-on-port-available） |
-| `/etc/systemd/system/bxt-audio-profile-lightdm.service` | 开机自动激活 card profile |
-| `/usr/local/bin/chromebook-init.sh` | XFCE 桌面初始化脚本 |
-| `/usr/local/bin/chromebook-osd.sh` | 音量/亮度 OSD 脚本 |
-| `/home/cc/.Xmodmap` | Chromebook 键盘映射 |
+### 2.5 3.5mm 耳机排障排查表（速查）
+
+如果以后重装或升级后又遇到耳机无声，按这 4 步从上往下查最快：
+
+1. 看 `pactl list short sink-inputs` 与 `pactl list short sinks`：浏览器流是否在 `alsa_output.headset_da7219`（`hw:0,1`）上，且该 sink 音量不是极低值（如 35% / `-27 dB`）、未静音。
+2. 看 `amixer -c 0 cget numid=66`（插孔 `on`）、`numid=62`（`Headphone Switch = on,on`）、`numid=61`（`Headphone Volume = 55,55`）、`Spk = off`。
+3. 看 `/proc/asound/card0/pcm1p/sub0/status` 是否 `RUNNING`。
+4. 跑 `python3 /usr/local/bin/da7219-pll-fix.py --once`：输出应为 `already-locked before=0xe7 after=0xe7` 或 `fixed ... after=0xe7`；若报 `i2c-err`，检查 `/dev/i2c-0` 是否已通过 `modprobe i2c-dev` 挂载。
